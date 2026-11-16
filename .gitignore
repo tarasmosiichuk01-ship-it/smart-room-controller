@@ -1,0 +1,12 @@
+# ESP-IDF build output
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+
+# Local IDE settings (machine-specific paths)
+.vscode/
+
+# OS files
+Thumbs.db
+desktop.ini
