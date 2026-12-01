@@ -15,12 +15,14 @@ void app_main(void)
     .pull_down_en = GPIO_PULLDOWN_DISABLE,
     .intr_type = GPIO_INTR_DISABLE,
   };
-  int level = 0;
+
   ESP_ERROR_CHECK(gpio_config(&led_cfg));
   while (1) {
-    level = !level;
-    gpio_set_level(LED_GPIO, level);
-    ESP_LOGI(TAG, "LED %s", level ? "ON" : "OFF");
-    vTaskDelay(pdMS_TO_TICKS(500));
+    gpio_set_level(LED_GPIO, 1);
+    ESP_LOGI(TAG, "LED ON");
+    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level(LED_GPIO, 0);
+    ESP_LOGI(TAG, "LED OFF");
+    vTaskDelay(pdMS_TO_TICKS(900));
   }
 }
