@@ -26,3 +26,8 @@ bool Debouncer::is_pressed() const
 {
     return stable_pressed_;
 }
+
+bool Debouncer::is_settling() const
+{
+    return counter_ != 0;
+}

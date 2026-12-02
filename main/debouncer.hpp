@@ -6,6 +6,7 @@ public:
 
     bool update(bool raw_pressed);
     bool is_pressed() const;
+    bool is_settling() const;
 
 private:
     int stable_samples_;
