@@ -3,6 +3,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 
+#include "button.hpp"
 #include "led.hpp"
 
 constexpr gpio_num_t kLedGpio = GPIO_NUM_23;
@@ -14,19 +15,12 @@ extern "C" void app_main(void)
 {
     Led led(kLedGpio);
 
-    const gpio_config_t button_cfg = {
-        .pin_bit_mask = 1ULL << kButtonGpio,
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    ESP_ERROR_CHECK(gpio_config(&button_cfg));
+    Button button(kButtonGpio);
 
     bool last_pressed = false;
 
     while (true) {
-        const bool pressed = gpio_get_level(kButtonGpio) == 0;
+        const bool pressed = button.is_pressed();
         if (pressed != last_pressed) {
             if (pressed) {
                 led.on();
