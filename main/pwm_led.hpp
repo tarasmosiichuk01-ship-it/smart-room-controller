@@ -9,7 +9,7 @@ class PwmLed {
 public:
     static void init_timer(uint32_t frequency_hz);
 
-    PwmLed(gpio_num_t pin, ledc_channel_t channel);
+    PwmLed(gpio_num_t pin, ledc_channel_t channel, bool inverted = false);
     ~PwmLed();
 
     PwmLed(const PwmLed &) = delete;

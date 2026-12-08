@@ -8,14 +8,34 @@
 #include "button.hpp"
 #include "debouncer.hpp"
 #include "pwm_led.hpp"
+#include "rgb_led.hpp"
 
-constexpr gpio_num_t kLedGpio = GPIO_NUM_23;
+constexpr gpio_num_t kRedGpio = GPIO_NUM_16;
+constexpr gpio_num_t kGreenGpio = GPIO_NUM_17;
+constexpr gpio_num_t kBlueGpio = GPIO_NUM_23;
 constexpr gpio_num_t kButtonGpio = GPIO_NUM_13;
 constexpr int kPollPeriodMs = 10;
 constexpr int kDebounceSamples = 3;
 constexpr const char *kTag = "APP";
 constexpr uint32_t kLedcFrequencyHz = 1000;
-constexpr int kLevels[] = {0, 25, 50, 75, 100};
+
+struct Color {
+    const char *name;
+    int red;
+    int green;
+    int blue;
+};
+
+constexpr Color kColors[] = {
+    {"red",     100,   0,   0},
+    {"green",     0, 100,   0},
+    {"blue",      0,   0, 100},
+    {"yellow",  100, 100,   0},
+    {"cyan",      0, 100, 100},
+    {"magenta", 100,   0, 100},
+    {"white",   100, 100, 100},
+    {"off",       0,   0,   0},
+};
 
 static void IRAM_ATTR button_isr(void *arg)
 {
@@ -28,7 +48,7 @@ static void IRAM_ATTR button_isr(void *arg)
 extern "C" void app_main(void)
 {
     PwmLed::init_timer(kLedcFrequencyHz);
-    PwmLed led(kLedGpio, LEDC_CHANNEL_0);
+    RgbLed led(kRedGpio, kGreenGpio, kBlueGpio, true);
     Button button(kButtonGpio);
     Debouncer debouncer(kDebounceSamples);
 
@@ -36,7 +56,7 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(gpio_install_isr_service(0));
     ESP_ERROR_CHECK(gpio_isr_handler_add(kButtonGpio, button_isr, xTaskGetCurrentTaskHandle()));
 
-    size_t level = 0;
+    size_t color_index = std::size(kColors) - 1;
 
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -44,9 +64,10 @@ extern "C" void app_main(void)
         do {
             vTaskDelay(pdMS_TO_TICKS(kPollPeriodMs));
             if (debouncer.update(button.is_pressed()) && debouncer.is_pressed()) {
-                level = (level + 1) % std::size(kLevels);
-                led.set_brightness(kLevels[level]);
-                ESP_LOGI(kTag, "Brightness %d%%", led.brightness());
+                color_index = (color_index + 1) % std::size(kColors);
+                const Color &color = kColors[color_index];
+                led.set_color(color.red, color.green, color.blue);
+                ESP_LOGI(kTag, "Color: %s", color.name);
             }
         } while (debouncer.is_settling());
     }

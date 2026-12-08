@@ -21,7 +21,7 @@ void PwmLed::init_timer(uint32_t frequency_hz)
     ESP_ERROR_CHECK(ledc_timer_config(&timer_cfg));
 }
 
-PwmLed::PwmLed(gpio_num_t pin, ledc_channel_t channel) : pin_(pin), channel_(channel)
+PwmLed::PwmLed(gpio_num_t pin, ledc_channel_t channel, bool inverted) : pin_(pin), channel_(channel)
 {
     ledc_channel_config_t channel_cfg = {};
     channel_cfg.gpio_num   = pin_;
@@ -30,6 +30,7 @@ PwmLed::PwmLed(gpio_num_t pin, ledc_channel_t channel) : pin_(pin), channel_(cha
     channel_cfg.timer_sel  = kTimer;
     channel_cfg.duty       = 0;
     channel_cfg.hpoint     = 0;
+    channel_cfg.flags.output_invert = inverted;
 
     ESP_ERROR_CHECK(ledc_channel_config(&channel_cfg));
 }
