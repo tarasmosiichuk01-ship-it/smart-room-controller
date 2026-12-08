@@ -6,6 +6,7 @@
 #include "esp_log.h"
 
 #include "button.hpp"
+#include "buzzer.hpp"
 #include "debouncer.hpp"
 #include "pwm_led.hpp"
 #include "rgb_led.hpp"
@@ -14,10 +15,16 @@ constexpr gpio_num_t kRedGpio = GPIO_NUM_16;
 constexpr gpio_num_t kGreenGpio = GPIO_NUM_17;
 constexpr gpio_num_t kBlueGpio = GPIO_NUM_23;
 constexpr gpio_num_t kButtonGpio = GPIO_NUM_13;
+constexpr gpio_num_t kBuzzerGpio = GPIO_NUM_18;
 constexpr int kPollPeriodMs = 10;
 constexpr int kDebounceSamples = 3;
 constexpr const char *kTag = "APP";
 constexpr uint32_t kLedcFrequencyHz = 1000;
+constexpr uint32_t kClickFrequencyHz = 3000;
+constexpr uint32_t kClickDurationMs = 30;
+constexpr uint32_t kNoteC5Hz = 523;
+constexpr uint32_t kNoteE5Hz = 659;
+constexpr uint32_t kNoteG5Hz = 784;
 
 struct Color {
     const char *name;
@@ -50,7 +57,12 @@ extern "C" void app_main(void)
     PwmLed::init_timer(kLedcFrequencyHz);
     RgbLed led(kRedGpio, kGreenGpio, kBlueGpio, true);
     Button button(kButtonGpio);
+    Buzzer buzzer(kBuzzerGpio);
     Debouncer debouncer(kDebounceSamples);
+
+    buzzer.beep(kNoteC5Hz, 120);
+    buzzer.beep(kNoteE5Hz, 120);
+    buzzer.beep(kNoteG5Hz, 200);
 
     ESP_ERROR_CHECK(gpio_set_intr_type(kButtonGpio, GPIO_INTR_ANYEDGE));
     ESP_ERROR_CHECK(gpio_install_isr_service(0));
@@ -68,6 +80,7 @@ extern "C" void app_main(void)
                 const Color &color = kColors[color_index];
                 led.set_color(color.red, color.green, color.blue);
                 ESP_LOGI(kTag, "Color: %s", color.name);
+                buzzer.beep(kClickFrequencyHz, kClickDurationMs);
             }
         } while (debouncer.is_settling());
     }
