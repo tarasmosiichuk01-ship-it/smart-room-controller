@@ -8,6 +8,7 @@
 #include "button.hpp"
 #include "buzzer.hpp"
 #include "debouncer.hpp"
+#include "light_sensor.hpp"
 #include "pwm_led.hpp"
 #include "rgb_led.hpp"
 
@@ -16,6 +17,8 @@ constexpr gpio_num_t kGreenGpio = GPIO_NUM_17;
 constexpr gpio_num_t kBlueGpio = GPIO_NUM_23;
 constexpr gpio_num_t kButtonGpio = GPIO_NUM_13;
 constexpr gpio_num_t kBuzzerGpio = GPIO_NUM_18;
+constexpr gpio_num_t kLightSensorGpio = GPIO_NUM_34;
+constexpr int kLightLogPeriodMs = 1000;
 constexpr int kPollPeriodMs = 10;
 constexpr int kDebounceSamples = 3;
 constexpr const char *kTag = "APP";
@@ -58,6 +61,7 @@ extern "C" void app_main(void)
     RgbLed led(kRedGpio, kGreenGpio, kBlueGpio, true);
     Button button(kButtonGpio);
     Buzzer buzzer(kBuzzerGpio);
+    LightSensor light_sensor(kLightSensorGpio);
     Debouncer debouncer(kDebounceSamples);
 
     buzzer.beep(kNoteC5Hz, 120);
@@ -71,7 +75,10 @@ extern "C" void app_main(void)
     size_t color_index = std::size(kColors) - 1;
 
     while (true) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kLightLogPeriodMs)) == 0) {
+            ESP_LOGI(kTag, "Light: %d mV", light_sensor.read_millivolts());
+            continue;
+        }
 
         do {
             vTaskDelay(pdMS_TO_TICKS(kPollPeriodMs));
