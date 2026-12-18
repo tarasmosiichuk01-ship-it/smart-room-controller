@@ -8,6 +8,7 @@
 #include "button.hpp"
 #include "buzzer.hpp"
 #include "debouncer.hpp"
+#include "dht11.hpp"
 #include "light_sensor.hpp"
 #include "motion_sensor.hpp"
 #include "pwm_led.hpp"
@@ -18,9 +19,10 @@ constexpr gpio_num_t kGreenGpio = GPIO_NUM_17;
 constexpr gpio_num_t kBlueGpio = GPIO_NUM_23;
 constexpr gpio_num_t kButtonGpio = GPIO_NUM_13;
 constexpr gpio_num_t kBuzzerGpio = GPIO_NUM_18;
+constexpr gpio_num_t kDhtGpio = GPIO_NUM_4;
 constexpr gpio_num_t kLightSensorGpio = GPIO_NUM_34;
 constexpr gpio_num_t kMotionSensorGpio = GPIO_NUM_35;
-constexpr int kLightLogPeriodMs = 1000;
+constexpr int kSensorPeriodMs = 2000;
 constexpr int kPollPeriodMs = 10;
 constexpr int kDebounceSamples = 3;
 constexpr const char *kTag = "APP";
@@ -66,6 +68,7 @@ extern "C" void app_main(void)
     LightSensor light_sensor(kLightSensorGpio);
     MotionSensor motion_sensor(kMotionSensorGpio);
     Debouncer debouncer(kDebounceSamples);
+    Dht11 dht(kDhtGpio);
 
     buzzer.beep(kNoteC5Hz, 120);
     buzzer.beep(kNoteE5Hz, 120);
@@ -79,8 +82,20 @@ extern "C" void app_main(void)
 
     bool last_motion = false;
 
+    Dht11Reading reading;
+    dht.read(reading); // the first read returns old data — discard it
+
     while (true) {
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kLightLogPeriodMs)) == 0) {
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kSensorPeriodMs)) == 0) {
+            const esp_err_t err = dht.read(reading);
+            if (err == ESP_OK) {
+                ESP_LOGI(kTag, "Climate: %d %%, %d.%d C",
+                    reading.humidity_percent,
+                    reading.temperature_tenths_c / 10,
+                    reading.temperature_tenths_c % 10);
+            } else {
+                ESP_LOGW(kTag, "DHT11 read failed: %s", esp_err_to_name(err));
+            }
             ESP_LOGI(kTag, "Light: %d mV", light_sensor.read_millivolts());
             const bool motion = motion_sensor.is_motion_detected();
             if (motion != last_motion) {
