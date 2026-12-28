@@ -33,6 +33,8 @@ constexpr gpio_num_t kFanRelayGpio = GPIO_NUM_25;
 constexpr uint8_t kLcdAddress = 0x27;
 constexpr int kLineBufferSize = 32;
 constexpr int kSensorPeriodMs = 2000;
+constexpr uint32_t kSensorTaskStackBytes = 4096;
+constexpr UBaseType_t kSensorTaskPriority = 5;
 constexpr int kPollPeriodMs = 10;
 constexpr int kDebounceSamples = 3;
 constexpr const char *kTag = "APP";
@@ -84,18 +86,12 @@ static void IRAM_ATTR button_isr(void *arg)
     portYIELD_FROM_ISR(task_woken);
 }
 
-extern "C" void app_main(void)
+static void sensor_task(void *arg)
 {
-    PwmLed::init_timer(kLedcFrequencyHz);
-    RgbLed led(kRedGpio, kGreenGpio, kBlueGpio, true);
-    Button button(kButtonGpio);
-    Buzzer buzzer(kBuzzerGpio);
     LightSensor light_sensor(kLightSensorGpio);
     MotionSensor motion_sensor(kMotionSensorGpio);
-    Debouncer debouncer(kDebounceSamples);
     Dht11 dht(kDhtGpio);
     Relay light_relay(kLightRelayGpio);
-    Relay fan_relay(kFanRelayGpio);
 
     i2c_master_bus_config_t bus_cfg = {};
     bus_cfg.i2c_port          = I2C_NUM_0;
@@ -110,6 +106,45 @@ extern "C" void app_main(void)
     Lcd1602 lcd(bus, kLcdAddress);
     lcd.print("Smart Room");
 
+    bool last_motion = false;
+
+    Dht11Reading reading;
+    dht.read(reading); // the first read returns old data — discard it
+
+    TickType_t last_wake = xTaskGetTickCount();
+
+    while (true) {
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(kSensorPeriodMs));
+
+        const esp_err_t err = dht.read(reading);
+        if (err == ESP_OK) {
+            ESP_LOGI(kTag, "Climate: %d %%, %d.%d C",
+                reading.humidity_percent,
+                reading.temperature_tenths_c / 10,
+                reading.temperature_tenths_c % 10);
+            show_climate(lcd, reading);
+        } else {
+            ESP_LOGW(kTag, "DHT11 read failed: %s", esp_err_to_name(err));
+        }
+        ESP_LOGI(kTag, "Light: %d mV", light_sensor.read_millivolts());
+        const bool motion = motion_sensor.is_motion_detected();
+        if (motion != last_motion) {
+            last_motion = motion;
+            ESP_LOGI(kTag, "Motion: %s", motion ? "detected" : "cleared");
+            light_relay.set(motion);
+        }
+    }
+}
+
+extern "C" void app_main(void)
+{
+    PwmLed::init_timer(kLedcFrequencyHz);
+    RgbLed led(kRedGpio, kGreenGpio, kBlueGpio, true);
+    Button button(kButtonGpio);
+    Buzzer buzzer(kBuzzerGpio);
+    Debouncer debouncer(kDebounceSamples);
+    Relay fan_relay(kFanRelayGpio);
+
     buzzer.beep(kNoteC5Hz, 120);
     buzzer.beep(kNoteE5Hz, 120);
     buzzer.beep(kNoteG5Hz, 200);
@@ -118,34 +153,14 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(gpio_install_isr_service(0));
     ESP_ERROR_CHECK(gpio_isr_handler_add(kButtonGpio, button_isr, xTaskGetCurrentTaskHandle()));
 
+    const BaseType_t created = xTaskCreate(sensor_task, "sensors", kSensorTaskStackBytes,
+        nullptr, kSensorTaskPriority, nullptr);
+    ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+
     size_t color_index = std::size(kColors) - 1;
 
-    bool last_motion = false;
-
-    Dht11Reading reading;
-    dht.read(reading); // the first read returns old data — discard it
-
     while (true) {
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kSensorPeriodMs)) == 0) {
-            const esp_err_t err = dht.read(reading);
-            if (err == ESP_OK) {
-                ESP_LOGI(kTag, "Climate: %d %%, %d.%d C",
-                    reading.humidity_percent,
-                    reading.temperature_tenths_c / 10,
-                    reading.temperature_tenths_c % 10);
-                show_climate(lcd, reading);
-            } else {
-                ESP_LOGW(kTag, "DHT11 read failed: %s", esp_err_to_name(err));
-            }
-            ESP_LOGI(kTag, "Light: %d mV", light_sensor.read_millivolts());
-            const bool motion = motion_sensor.is_motion_detected();
-            if (motion != last_motion) {
-                last_motion = motion;
-                ESP_LOGI(kTag, "Motion: %s", motion ? "detected" : "cleared");
-                light_relay.set(motion);
-            }
-            continue;
-        }
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
         do {
             vTaskDelay(pdMS_TO_TICKS(kPollPeriodMs));
