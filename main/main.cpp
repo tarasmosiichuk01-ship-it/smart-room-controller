@@ -1,14 +1,17 @@
+#include <cstdio>
 #include <iterator>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "driver/i2c_master.h"
 #include "esp_log.h"
 
 #include "button.hpp"
 #include "buzzer.hpp"
 #include "debouncer.hpp"
 #include "dht11.hpp"
+#include "lcd1602.hpp"
 #include "light_sensor.hpp"
 #include "motion_sensor.hpp"
 #include "pwm_led.hpp"
@@ -22,6 +25,10 @@ constexpr gpio_num_t kBuzzerGpio = GPIO_NUM_18;
 constexpr gpio_num_t kDhtGpio = GPIO_NUM_4;
 constexpr gpio_num_t kLightSensorGpio = GPIO_NUM_34;
 constexpr gpio_num_t kMotionSensorGpio = GPIO_NUM_35;
+constexpr gpio_num_t kSdaGpio = GPIO_NUM_21;
+constexpr gpio_num_t kSclGpio = GPIO_NUM_22;
+constexpr uint8_t kLcdAddress = 0x27;
+constexpr int kLineBufferSize = 32;
 constexpr int kSensorPeriodMs = 2000;
 constexpr int kPollPeriodMs = 10;
 constexpr int kDebounceSamples = 3;
@@ -51,6 +58,21 @@ constexpr Color kColors[] = {
     {"off",       0,   0,   0},
 };
 
+static void show_climate(Lcd1602 &lcd, const Dht11Reading &reading)
+{
+    char line[kLineBufferSize];
+
+    snprintf(line, sizeof(line), "Temp:  %2d.%d C",
+        reading.temperature_tenths_c / 10,
+        reading.temperature_tenths_c % 10);
+    lcd.set_cursor(0, 0);
+    lcd.print(line);
+
+    snprintf(line, sizeof(line), "Humid: %3d %%", reading.humidity_percent);
+    lcd.set_cursor(1, 0);
+    lcd.print(line);
+}
+
 static void IRAM_ATTR button_isr(void *arg)
 {
     TaskHandle_t task = static_cast<TaskHandle_t>(arg);
@@ -69,6 +91,19 @@ extern "C" void app_main(void)
     MotionSensor motion_sensor(kMotionSensorGpio);
     Debouncer debouncer(kDebounceSamples);
     Dht11 dht(kDhtGpio);
+
+    i2c_master_bus_config_t bus_cfg = {};
+    bus_cfg.i2c_port          = I2C_NUM_0;
+    bus_cfg.sda_io_num        = kSdaGpio;
+    bus_cfg.scl_io_num        = kSclGpio;
+    bus_cfg.clk_source        = I2C_CLK_SRC_DEFAULT;
+    bus_cfg.glitch_ignore_cnt = 7;
+
+    i2c_master_bus_handle_t bus = nullptr;
+    ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &bus));
+
+    Lcd1602 lcd(bus, kLcdAddress);
+    lcd.print("Smart Room");
 
     buzzer.beep(kNoteC5Hz, 120);
     buzzer.beep(kNoteE5Hz, 120);
@@ -93,6 +128,7 @@ extern "C" void app_main(void)
                     reading.humidity_percent,
                     reading.temperature_tenths_c / 10,
                     reading.temperature_tenths_c % 10);
+                show_climate(lcd, reading);
             } else {
                 ESP_LOGW(kTag, "DHT11 read failed: %s", esp_err_to_name(err));
             }
