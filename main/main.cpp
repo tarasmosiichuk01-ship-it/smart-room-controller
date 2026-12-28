@@ -2,6 +2,7 @@
 #include <iterator>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -33,8 +34,10 @@ constexpr gpio_num_t kFanRelayGpio = GPIO_NUM_25;
 constexpr uint8_t kLcdAddress = 0x27;
 constexpr int kLineBufferSize = 32;
 constexpr int kSensorPeriodMs = 2000;
-constexpr uint32_t kSensorTaskStackBytes = 4096;
+constexpr uint32_t kTaskStackBytes = 4096;
 constexpr UBaseType_t kSensorTaskPriority = 5;
+constexpr UBaseType_t kControlTaskPriority = 4;
+constexpr UBaseType_t kSensorQueueLength = 4;
 constexpr int kPollPeriodMs = 10;
 constexpr int kDebounceSamples = 3;
 constexpr const char *kTag = "APP";
@@ -63,6 +66,13 @@ constexpr Color kColors[] = {
     {"off",       0,   0,   0},
 };
 
+struct SensorData {
+    bool climate_valid;
+    Dht11Reading climate;
+    int light_mv;
+    bool motion;
+};
+
 static void show_climate(Lcd1602 &lcd, const Dht11Reading &reading)
 {
     char line[kLineBufferSize];
@@ -88,9 +98,39 @@ static void IRAM_ATTR button_isr(void *arg)
 
 static void sensor_task(void *arg)
 {
+    QueueHandle_t queue = static_cast<QueueHandle_t>(arg);
+
     LightSensor light_sensor(kLightSensorGpio);
     MotionSensor motion_sensor(kMotionSensorGpio);
     Dht11 dht(kDhtGpio);
+
+    Dht11Reading reading;
+    dht.read(reading); // the first read returns old data — discard it
+
+    TickType_t last_wake = xTaskGetTickCount();
+
+    while (true) {
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(kSensorPeriodMs));
+
+        SensorData data = {};
+        const esp_err_t err = dht.read(data.climate);
+        data.climate_valid = (err == ESP_OK);
+        if (err != ESP_OK) {
+            ESP_LOGW(kTag, "DHT11 read failed: %s", esp_err_to_name(err));
+        }
+        data.light_mv = light_sensor.read_millivolts();
+        data.motion = motion_sensor.is_motion_detected();
+
+        if (xQueueSend(queue, &data, 0) != pdTRUE) {
+            ESP_LOGW(kTag, "Sensor queue is full");
+        }
+    }
+}
+
+static void control_task(void *arg)
+{
+    QueueHandle_t queue = static_cast<QueueHandle_t>(arg);
+
     Relay light_relay(kLightRelayGpio);
 
     i2c_master_bus_config_t bus_cfg = {};
@@ -107,33 +147,31 @@ static void sensor_task(void *arg)
     lcd.print("Smart Room");
 
     bool last_motion = false;
-
-    Dht11Reading reading;
-    dht.read(reading); // the first read returns old data — discard it
-
-    TickType_t last_wake = xTaskGetTickCount();
+    SensorData data;
 
     while (true) {
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(kSensorPeriodMs));
+        xQueueReceive(queue, &data, portMAX_DELAY);
 
-        const esp_err_t err = dht.read(reading);
-        if (err == ESP_OK) {
+        if (data.climate_valid) {
             ESP_LOGI(kTag, "Climate: %d %%, %d.%d C",
-                reading.humidity_percent,
-                reading.temperature_tenths_c / 10,
-                reading.temperature_tenths_c % 10);
-            show_climate(lcd, reading);
-        } else {
-            ESP_LOGW(kTag, "DHT11 read failed: %s", esp_err_to_name(err));
+                data.climate.humidity_percent,
+                data.climate.temperature_tenths_c / 10,
+                data.climate.temperature_tenths_c % 10);
+            show_climate(lcd, data.climate);
         }
-        ESP_LOGI(kTag, "Light: %d mV", light_sensor.read_millivolts());
-        const bool motion = motion_sensor.is_motion_detected();
-        if (motion != last_motion) {
-            last_motion = motion;
-            ESP_LOGI(kTag, "Motion: %s", motion ? "detected" : "cleared");
-            light_relay.set(motion);
+        ESP_LOGI(kTag, "Light: %d mV", data.light_mv);
+        if (data.motion != last_motion) {
+            last_motion = data.motion;
+            ESP_LOGI(kTag, "Motion: %s", data.motion ? "detected" : "cleared");
+            light_relay.set(data.motion);
         }
     }
+}
+
+static void start_task(TaskFunction_t function, const char *name, UBaseType_t priority, void *arg)
+{
+    const BaseType_t created = xTaskCreate(function, name, kTaskStackBytes, arg, priority, nullptr);
+    ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }
 
 extern "C" void app_main(void)
@@ -153,9 +191,10 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(gpio_install_isr_service(0));
     ESP_ERROR_CHECK(gpio_isr_handler_add(kButtonGpio, button_isr, xTaskGetCurrentTaskHandle()));
 
-    const BaseType_t created = xTaskCreate(sensor_task, "sensors", kSensorTaskStackBytes,
-        nullptr, kSensorTaskPriority, nullptr);
-    ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    QueueHandle_t sensor_queue = xQueueCreate(kSensorQueueLength, sizeof(SensorData));
+    ESP_ERROR_CHECK(sensor_queue != nullptr ? ESP_OK : ESP_ERR_NO_MEM);
+    start_task(control_task, "control", kControlTaskPriority, sensor_queue);
+    start_task(sensor_task, "sensors", kSensorTaskPriority, sensor_queue);
 
     size_t color_index = std::size(kColors) - 1;
 
