@@ -1,2 +1,24 @@
-idf_component_register(SRCS "button.cpp" "buzzer.cpp" "debouncer.cpp" "dht11.cpp" "lcd1602.cpp" "light_sensor.cpp" "main.cpp" "motion_sensor.cpp" "pwm_led.cpp" "relay.cpp" "rgb_led.cpp"
-                       PRIV_REQUIRES    esp_driver_gpio esp_driver_ledc esp_adc esp_timer esp_driver_i2c)
+idf_component_register(
+    SRCS
+        "main.cpp"
+        "drivers/button.cpp"
+        "drivers/buzzer.cpp"
+        "drivers/dht11.cpp"
+        "drivers/lcd1602.cpp"
+        "drivers/light_sensor.cpp"
+        "drivers/motion_sensor.cpp"
+        "drivers/pwm_led.cpp"
+        "drivers/relay.cpp"
+        "drivers/rgb_led.cpp"
+        "logic/debouncer.cpp"
+    PRIV_INCLUDE_DIRS
+        "."
+        "drivers"
+        "logic"
+    PRIV_REQUIRES
+        esp_adc
+        esp_driver_gpio
+        esp_driver_i2c
+        esp_driver_ledc
+        esp_timer
+)
