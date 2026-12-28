@@ -12,6 +12,8 @@ idf_component_register(
         "drivers/rgb_led.cpp"
         "logic/debouncer.cpp"
         "tasks/button_task.cpp"
+        "tasks/control_task.cpp"
+        "tasks/sensor_task.cpp"
         "tasks/task_utils.cpp"
     PRIV_INCLUDE_DIRS
         "."
