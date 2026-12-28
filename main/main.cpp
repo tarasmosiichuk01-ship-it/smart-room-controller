@@ -37,7 +37,8 @@ constexpr int kSensorPeriodMs = 2000;
 constexpr uint32_t kTaskStackBytes = 4096;
 constexpr UBaseType_t kSensorTaskPriority = 5;
 constexpr UBaseType_t kControlTaskPriority = 4;
-constexpr UBaseType_t kSensorQueueLength = 4;
+constexpr UBaseType_t kEventQueueLength = 8;
+constexpr UBaseType_t kButtonTaskPriority = 6;
 constexpr int kPollPeriodMs = 10;
 constexpr int kDebounceSamples = 3;
 constexpr const char *kTag = "APP";
@@ -71,6 +72,16 @@ struct SensorData {
     Dht11Reading climate;
     int light_mv;
     bool motion;
+};
+
+enum class EventType {
+    kSensorData,
+    kButtonPressed,
+};
+
+struct Event {
+    EventType type;
+    SensorData sensors;  // valid only for kSensorData
 };
 
 static void show_climate(Lcd1602 &lcd, const Dht11Reading &reading)
@@ -112,7 +123,9 @@ static void sensor_task(void *arg)
     while (true) {
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(kSensorPeriodMs));
 
-        SensorData data = {};
+        Event event = {};
+        event.type = EventType::kSensorData;
+        SensorData &data = event.sensors;
         const esp_err_t err = dht.read(data.climate);
         data.climate_valid = (err == ESP_OK);
         if (err != ESP_OK) {
@@ -121,9 +134,36 @@ static void sensor_task(void *arg)
         data.light_mv = light_sensor.read_millivolts();
         data.motion = motion_sensor.is_motion_detected();
 
-        if (xQueueSend(queue, &data, 0) != pdTRUE) {
-            ESP_LOGW(kTag, "Sensor queue is full");
+        if (xQueueSend(queue, &event, 0) != pdTRUE) {
+            ESP_LOGW(kTag, "Event queue is full");
         }
+    }
+}
+
+static void button_task(void *arg)
+{
+    QueueHandle_t queue = static_cast<QueueHandle_t>(arg);
+
+    Button button(kButtonGpio);
+    Debouncer debouncer(kDebounceSamples);
+
+    ESP_ERROR_CHECK(gpio_set_intr_type(kButtonGpio, GPIO_INTR_ANYEDGE));
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(kButtonGpio, button_isr, xTaskGetCurrentTaskHandle()));
+
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        do {
+            vTaskDelay(pdMS_TO_TICKS(kPollPeriodMs));
+            if (debouncer.update(button.is_pressed()) && debouncer.is_pressed()) {
+                Event event = {};
+                event.type = EventType::kButtonPressed;
+                if (xQueueSend(queue, &event, 0) != pdTRUE) {
+                    ESP_LOGW(kTag, "Event queue is full");
+                }
+            }
+        } while (debouncer.is_settling());
     }
 }
 
@@ -147,23 +187,49 @@ static void control_task(void *arg)
     lcd.print("Smart Room");
 
     bool last_motion = false;
-    SensorData data;
+    Event event;
+
+    RgbLed led(kRedGpio, kGreenGpio, kBlueGpio, true);
+    Buzzer buzzer(kBuzzerGpio);
+    Relay fan_relay(kFanRelayGpio);
+
+    buzzer.beep(kNoteC5Hz, 120);
+    buzzer.beep(kNoteE5Hz, 120);
+    buzzer.beep(kNoteG5Hz, 200);
+
+    size_t color_index = std::size(kColors) - 1;
 
     while (true) {
-        xQueueReceive(queue, &data, portMAX_DELAY);
+        xQueueReceive(queue, &event, portMAX_DELAY);
 
-        if (data.climate_valid) {
-            ESP_LOGI(kTag, "Climate: %d %%, %d.%d C",
-                data.climate.humidity_percent,
-                data.climate.temperature_tenths_c / 10,
-                data.climate.temperature_tenths_c % 10);
-            show_climate(lcd, data.climate);
+        switch (event.type) {
+        case EventType::kSensorData: {
+            const SensorData &data = event.sensors;
+            if (data.climate_valid) {
+                ESP_LOGI(kTag, "Climate: %d %%, %d.%d C",
+                    data.climate.humidity_percent,
+                    data.climate.temperature_tenths_c / 10,
+                    data.climate.temperature_tenths_c % 10);
+                show_climate(lcd, data.climate);
+            }
+            ESP_LOGI(kTag, "Light: %d mV", data.light_mv);
+            if (data.motion != last_motion) {
+                last_motion = data.motion;
+                ESP_LOGI(kTag, "Motion: %s", data.motion ? "detected" : "cleared");
+                light_relay.set(data.motion);
+            }
+            break;
         }
-        ESP_LOGI(kTag, "Light: %d mV", data.light_mv);
-        if (data.motion != last_motion) {
-            last_motion = data.motion;
-            ESP_LOGI(kTag, "Motion: %s", data.motion ? "detected" : "cleared");
-            light_relay.set(data.motion);
+        case EventType::kButtonPressed: {
+            color_index = (color_index + 1) % std::size(kColors);
+            const Color &color = kColors[color_index];
+            led.set_color(color.red, color.green, color.blue);
+            ESP_LOGI(kTag, "Color: %s", color.name);
+            buzzer.beep(kClickFrequencyHz, kClickDurationMs);
+            fan_relay.set(!fan_relay.is_on());
+            ESP_LOGI(kTag, "Fan relay: %s", fan_relay.is_on() ? "on" : "off");
+            break;
+        }
         }
     }
 }
@@ -177,41 +243,11 @@ static void start_task(TaskFunction_t function, const char *name, UBaseType_t pr
 extern "C" void app_main(void)
 {
     PwmLed::init_timer(kLedcFrequencyHz);
-    RgbLed led(kRedGpio, kGreenGpio, kBlueGpio, true);
-    Button button(kButtonGpio);
-    Buzzer buzzer(kBuzzerGpio);
-    Debouncer debouncer(kDebounceSamples);
-    Relay fan_relay(kFanRelayGpio);
 
-    buzzer.beep(kNoteC5Hz, 120);
-    buzzer.beep(kNoteE5Hz, 120);
-    buzzer.beep(kNoteG5Hz, 200);
+    QueueHandle_t event_queue = xQueueCreate(kEventQueueLength, sizeof(Event));
+    ESP_ERROR_CHECK(event_queue != nullptr ? ESP_OK : ESP_ERR_NO_MEM);
 
-    ESP_ERROR_CHECK(gpio_set_intr_type(kButtonGpio, GPIO_INTR_ANYEDGE));
-    ESP_ERROR_CHECK(gpio_install_isr_service(0));
-    ESP_ERROR_CHECK(gpio_isr_handler_add(kButtonGpio, button_isr, xTaskGetCurrentTaskHandle()));
-
-    QueueHandle_t sensor_queue = xQueueCreate(kSensorQueueLength, sizeof(SensorData));
-    ESP_ERROR_CHECK(sensor_queue != nullptr ? ESP_OK : ESP_ERR_NO_MEM);
-    start_task(control_task, "control", kControlTaskPriority, sensor_queue);
-    start_task(sensor_task, "sensors", kSensorTaskPriority, sensor_queue);
-
-    size_t color_index = std::size(kColors) - 1;
-
-    while (true) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-
-        do {
-            vTaskDelay(pdMS_TO_TICKS(kPollPeriodMs));
-            if (debouncer.update(button.is_pressed()) && debouncer.is_pressed()) {
-                color_index = (color_index + 1) % std::size(kColors);
-                const Color &color = kColors[color_index];
-                led.set_color(color.red, color.green, color.blue);
-                ESP_LOGI(kTag, "Color: %s", color.name);
-                buzzer.beep(kClickFrequencyHz, kClickDurationMs);
-                fan_relay.set(!fan_relay.is_on());
-                ESP_LOGI(kTag, "Fan relay: %s", fan_relay.is_on() ? "on" : "off");
-            }
-        } while (debouncer.is_settling());
-    }
+    start_task(control_task, "control", kControlTaskPriority, event_queue);
+    start_task(sensor_task, "sensors", kSensorTaskPriority, event_queue);
+    start_task(button_task, "button", kButtonTaskPriority, event_queue);
 }
