@@ -15,6 +15,7 @@
 #include "light_sensor.hpp"
 #include "motion_sensor.hpp"
 #include "pwm_led.hpp"
+#include "relay.hpp"
 #include "rgb_led.hpp"
 
 constexpr gpio_num_t kRedGpio = GPIO_NUM_16;
@@ -27,6 +28,8 @@ constexpr gpio_num_t kLightSensorGpio = GPIO_NUM_34;
 constexpr gpio_num_t kMotionSensorGpio = GPIO_NUM_35;
 constexpr gpio_num_t kSdaGpio = GPIO_NUM_21;
 constexpr gpio_num_t kSclGpio = GPIO_NUM_22;
+constexpr gpio_num_t kLightRelayGpio = GPIO_NUM_26;
+constexpr gpio_num_t kFanRelayGpio = GPIO_NUM_25;
 constexpr uint8_t kLcdAddress = 0x27;
 constexpr int kLineBufferSize = 32;
 constexpr int kSensorPeriodMs = 2000;
@@ -91,6 +94,8 @@ extern "C" void app_main(void)
     MotionSensor motion_sensor(kMotionSensorGpio);
     Debouncer debouncer(kDebounceSamples);
     Dht11 dht(kDhtGpio);
+    Relay light_relay(kLightRelayGpio);
+    Relay fan_relay(kFanRelayGpio);
 
     i2c_master_bus_config_t bus_cfg = {};
     bus_cfg.i2c_port          = I2C_NUM_0;
@@ -137,6 +142,7 @@ extern "C" void app_main(void)
             if (motion != last_motion) {
                 last_motion = motion;
                 ESP_LOGI(kTag, "Motion: %s", motion ? "detected" : "cleared");
+                light_relay.set(motion);
             }
             continue;
         }
@@ -149,6 +155,8 @@ extern "C" void app_main(void)
                 led.set_color(color.red, color.green, color.blue);
                 ESP_LOGI(kTag, "Color: %s", color.name);
                 buzzer.beep(kClickFrequencyHz, kClickDurationMs);
+                fan_relay.set(!fan_relay.is_on());
+                ESP_LOGI(kTag, "Fan relay: %s", fan_relay.is_on() ? "on" : "off");
             }
         } while (debouncer.is_settling());
     }
