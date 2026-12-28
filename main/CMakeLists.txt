@@ -11,10 +11,13 @@ idf_component_register(
         "drivers/relay.cpp"
         "drivers/rgb_led.cpp"
         "logic/debouncer.cpp"
+        "tasks/button_task.cpp"
+        "tasks/task_utils.cpp"
     PRIV_INCLUDE_DIRS
         "."
         "drivers"
         "logic"
+        "tasks"
     PRIV_REQUIRES
         esp_adc
         esp_driver_gpio

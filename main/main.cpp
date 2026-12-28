@@ -4,43 +4,27 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 
-#include "button.hpp"
+#include "board_config.hpp"
+#include "button_task.hpp"
 #include "buzzer.hpp"
-#include "debouncer.hpp"
 #include "dht11.hpp"
+#include "event.hpp"
 #include "lcd1602.hpp"
 #include "light_sensor.hpp"
 #include "motion_sensor.hpp"
 #include "pwm_led.hpp"
 #include "relay.hpp"
 #include "rgb_led.hpp"
+#include "task_utils.hpp"
 
-constexpr gpio_num_t kRedGpio = GPIO_NUM_16;
-constexpr gpio_num_t kGreenGpio = GPIO_NUM_17;
-constexpr gpio_num_t kBlueGpio = GPIO_NUM_23;
-constexpr gpio_num_t kButtonGpio = GPIO_NUM_13;
-constexpr gpio_num_t kBuzzerGpio = GPIO_NUM_18;
-constexpr gpio_num_t kDhtGpio = GPIO_NUM_4;
-constexpr gpio_num_t kLightSensorGpio = GPIO_NUM_34;
-constexpr gpio_num_t kMotionSensorGpio = GPIO_NUM_35;
-constexpr gpio_num_t kSdaGpio = GPIO_NUM_21;
-constexpr gpio_num_t kSclGpio = GPIO_NUM_22;
-constexpr gpio_num_t kLightRelayGpio = GPIO_NUM_26;
-constexpr gpio_num_t kFanRelayGpio = GPIO_NUM_25;
-constexpr uint8_t kLcdAddress = 0x27;
 constexpr int kLineBufferSize = 32;
-constexpr int kSensorPeriodMs = 2000;
-constexpr uint32_t kTaskStackBytes = 4096;
 constexpr UBaseType_t kSensorTaskPriority = 5;
 constexpr UBaseType_t kControlTaskPriority = 4;
 constexpr UBaseType_t kEventQueueLength = 8;
-constexpr UBaseType_t kButtonTaskPriority = 6;
-constexpr int kPollPeriodMs = 10;
-constexpr int kDebounceSamples = 3;
+constexpr int kSensorPeriodMs = 2000;
 constexpr const char *kTag = "APP";
 constexpr uint32_t kLedcFrequencyHz = 1000;
 constexpr uint32_t kClickFrequencyHz = 3000;
@@ -67,23 +51,6 @@ constexpr Color kColors[] = {
     {"off",       0,   0,   0},
 };
 
-struct SensorData {
-    bool climate_valid;
-    Dht11Reading climate;
-    int light_mv;
-    bool motion;
-};
-
-enum class EventType {
-    kSensorData,
-    kButtonPressed,
-};
-
-struct Event {
-    EventType type;
-    SensorData sensors;  // valid only for kSensorData
-};
-
 static void show_climate(Lcd1602 &lcd, const Dht11Reading &reading)
 {
     char line[kLineBufferSize];
@@ -97,14 +64,6 @@ static void show_climate(Lcd1602 &lcd, const Dht11Reading &reading)
     snprintf(line, sizeof(line), "Humid: %3d %%", reading.humidity_percent);
     lcd.set_cursor(1, 0);
     lcd.print(line);
-}
-
-static void IRAM_ATTR button_isr(void *arg)
-{
-    TaskHandle_t task = static_cast<TaskHandle_t>(arg);
-    BaseType_t task_woken = pdFALSE;
-    vTaskNotifyGiveFromISR(task, &task_woken);
-    portYIELD_FROM_ISR(task_woken);
 }
 
 static void sensor_task(void *arg)
@@ -137,33 +96,6 @@ static void sensor_task(void *arg)
         if (xQueueSend(queue, &event, 0) != pdTRUE) {
             ESP_LOGW(kTag, "Event queue is full");
         }
-    }
-}
-
-static void button_task(void *arg)
-{
-    QueueHandle_t queue = static_cast<QueueHandle_t>(arg);
-
-    Button button(kButtonGpio);
-    Debouncer debouncer(kDebounceSamples);
-
-    ESP_ERROR_CHECK(gpio_set_intr_type(kButtonGpio, GPIO_INTR_ANYEDGE));
-    ESP_ERROR_CHECK(gpio_install_isr_service(0));
-    ESP_ERROR_CHECK(gpio_isr_handler_add(kButtonGpio, button_isr, xTaskGetCurrentTaskHandle()));
-
-    while (true) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-
-        do {
-            vTaskDelay(pdMS_TO_TICKS(kPollPeriodMs));
-            if (debouncer.update(button.is_pressed()) && debouncer.is_pressed()) {
-                Event event = {};
-                event.type = EventType::kButtonPressed;
-                if (xQueueSend(queue, &event, 0) != pdTRUE) {
-                    ESP_LOGW(kTag, "Event queue is full");
-                }
-            }
-        } while (debouncer.is_settling());
     }
 }
 
@@ -234,12 +166,6 @@ static void control_task(void *arg)
     }
 }
 
-static void start_task(TaskFunction_t function, const char *name, UBaseType_t priority, void *arg)
-{
-    const BaseType_t created = xTaskCreate(function, name, kTaskStackBytes, arg, priority, nullptr);
-    ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-}
-
 extern "C" void app_main(void)
 {
     PwmLed::init_timer(kLedcFrequencyHz);
@@ -249,5 +175,5 @@ extern "C" void app_main(void)
 
     start_task(control_task, "control", kControlTaskPriority, event_queue);
     start_task(sensor_task, "sensors", kSensorTaskPriority, event_queue);
-    start_task(button_task, "button", kButtonTaskPriority, event_queue);
+    start_button_task(event_queue);
 }
