@@ -11,6 +11,7 @@ idf_component_register(
         "drivers/relay.cpp"
         "drivers/rgb_led.cpp"
         "logic/debouncer.cpp"
+        "logic/fan_controller.cpp"
         "tasks/button_task.cpp"
         "tasks/control_task.cpp"
         "tasks/sensor_task.cpp"
